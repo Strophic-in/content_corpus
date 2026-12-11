@@ -515,12 +515,12 @@ def _bed(total: float, music_gain: float, fades: bool) -> str:
 
 
 def _sound(source: list[str], out: Path, total: float, music: Path | None, music_gain: float,
-           fades: bool = True) -> None:
+           fades: bool = True, music_start: float = 0.0) -> None:
     """The joined sound (`source`: ffmpeg input args) → normalised AAC, music mixed in."""
     if music is None:
         _run(["ffmpeg", "-y", "-v", "error", *source, "-af", SOUND_FILTERS, *SOUND_CODEC, str(out)])
     else:
-        _run(["ffmpeg", "-y", "-v", "error", *source, "-stream_loop", "-1", "-i", str(music),
+        _run(["ffmpeg", "-y", "-v", "error", *source, "-ss", f"{music_start:.2f}", "-stream_loop", "-1", "-i", str(music),
               "-filter_complex", _bed(total, music_gain, fades), "-map", "[out]", *SOUND_CODEC, str(out)])
 
 
@@ -535,7 +535,7 @@ def overlaps(transitions: list[str] | None, frames: list[int]) -> list[tuple[str
 
 
 def join_segments(segments: list[tuple[Path, Path]], out: Path, log: Callable[[str], None] = print,
-                  music: Path | None = None, music_gain: float = 0.30, transitions: list[str] | None = None,
+                  music: Path | None = None, music_gain: float = 0.30, transitions: list[str] | None = None, music_start: float = 0.0,
                   loop: bool = False) -> dict:
     """Finished segments -> the reel, checked before it is returned.
 
@@ -553,14 +553,14 @@ def join_segments(segments: list[tuple[Path, Path]], out: Path, log: Callable[[s
     cuts, or `loop`, blend shots into each other (_join_blended).
     """
     if loop or any(t not in (None, "", "cut") for t in (transitions or [])[1:]):
-        return _join_blended(segments, out, log, music, music_gain, transitions, loop)
+        return _join_blended(segments, out, log, music, music_gain, transitions, loop, music_start)
     frames = sum(_frames(v) for v, _ in segments)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         pictures = _listing(work / "pictures.txt", [v for v, _ in segments])
         sounds = _listing(work / "sounds.txt", [a for _, a in segments])
         sound = work / "sound.m4a"
-        _sound(["-f", "concat", "-safe", "0", "-i", str(sounds)], sound, frames / FPS, music, music_gain)
+        _sound(["-f", "concat", "-safe", "0", "-i", str(sounds)], sound, frames / FPS, music, music_gain, music_start=music_start)
         try:
             _run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(pictures),
                   "-i", str(sound), "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart",
@@ -576,7 +576,7 @@ def join_segments(segments: list[tuple[Path, Path]], out: Path, log: Callable[[s
 
 
 def _join_blended(segments: list[tuple[Path, Path]], out: Path, log: Callable[[str], None], music: Path | None,
-                  music_gain: float, transitions: list[str] | None, loop: bool) -> dict:
+                  music_gain: float, transitions: list[str] | None, loop: bool, music_start: float = 0.0) -> dict:
     """Shots blended into each other (ffmpeg xfade), the sound crossfaded over exactly
     the same frames (acrossfade by sample count), so captions stay on their words.
     A loop's last LOOP_FRAMES blend into the first frame, and its sound into the
@@ -620,7 +620,7 @@ def _join_blended(segments: list[tuple[Path, Path]], out: Path, log: Callable[[s
         _run(["ffmpeg", "-y", "-v", "error", *ainputs, "-filter_complex", ";".join(agraph), "-map", f"[{alast}]",
               "-c:a", "pcm_s16le", "-ar", str(RATE), str(joined)])
         sound = work / "sound.m4a"
-        _sound(["-i", str(joined)], sound, length / FPS, music, music_gain, fades=not loop)
+        _sound(["-i", str(joined)], sound, length / FPS, music, music_gain, fades=not loop, music_start=music_start)
         picture = work / "picture.mp4"
         # Exactly `length` frames: ffmpeg 5.1's xfade (the worker image's) emits one
         # frame more than newer versions, so the end is padded and then cut to length.

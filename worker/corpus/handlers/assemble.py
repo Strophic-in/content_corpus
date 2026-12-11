@@ -54,6 +54,7 @@ def run(ctx: JobContext) -> dict:
         track = _music(post, script_id, Path(tmp))
         info = media.join_segments(segments, out, log=log,
                                    music=track.path if track else None, music_gain=music.GAIN,
+                                   music_start=track.start if track else 0.0,
                                    transitions=transitions, loop=look.loop)
         info["segments_ready"] = sum(cached for _, _, cached in built)
         prefix = storage.post_prefix(post["user_id"], post["id"])
@@ -109,8 +110,8 @@ def _wants_ig_copy(channel_id) -> bool:
 
 class _Track:
     def __init__(self, t: music.Track, mood: str):
-        self.path, self.credit = t.path, t.credit
-        self.meta = {"id": t.id, "name": t.name, "author": t.author, "page": t.page, "mood": mood}
+        self.path, self.credit, self.start = t.path, t.credit, t.start
+        self.meta = {"id": t.id, "name": t.name, "author": t.author, "page": t.page, "mood": mood, "start": t.start}
 
 
 def _music(post: dict, script_id, work: Path) -> _Track | None:

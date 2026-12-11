@@ -12,6 +12,8 @@ labelled audio/mpeg.
 
 from __future__ import annotations
 
+import array
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +42,19 @@ MOODS: dict[str, list[str]] = {
     "cinematic": ["epic cinematic ambient", "orchestral ambient", "cinematic music", "cinematic background"],
     "curious": ["mysterious ambient", "curious documentary music", "ambient pad soft", "mystery music"],
 }
+# Songs first: full tracks with a tune (a hook or chorus to land on), not just an ambient pad.
+# Tried before MOODS and only for tracks of SONG_MIN_SECONDS+, so a short loop never counts as one.
+SONG_MIN_SECONDS = 40
+SONGS: dict[str, list[str]] = {
+    "breaking-tension": ["dark electronic song", "intense instrumental song"],
+    "somber": ["sad piano song", "emotional instrumental song"],
+    "uplifting": ["uplifting pop song", "happy instrumental song", "feel good song"],
+    "energetic-hype": ["upbeat electronic song", "energetic dance song", "hip hop beat song"],
+    "neutral-corporate": ["chill lofi song", "soft pop instrumental song"],
+    "playful": ["happy fun song", "quirky pop song"],
+    "cinematic": ["epic cinematic song", "orchestral song"],
+    "curious": ["mysterious electronic song", "curious chill song"],
+}
 FALLBACK = "neutral-corporate"          # when a mood finds nothing usable
 
 
@@ -50,6 +65,7 @@ class Track:
     author: str
     page: str
     path: Path
+    start: float = 0.0       # where the reel enters the track: its strongest stretch (best_start)
 
     @property
     def credit(self) -> str:
@@ -64,13 +80,14 @@ def is_audio(data: bytes) -> bool:
 
 
 def find(client: httpx.Client, api_key: str, mood: str, exclude: set[int], dest: Path,
-         min_seconds: int = 10) -> Track | None:
+         min_seconds: int = 10, window: float = 30.0) -> Track | None:
     """A CC0 track for the mood (looped under the reel if short), else one from
     FALLBACK's searches; None only when nothing at all could be fetched."""
-    queries = MOODS.get(mood, []) + [q for q in MOODS[FALLBACK] if mood != FALLBACK]
-    for query in queries:
+    queries = ([(q, SONG_MIN_SECONDS) for q in SONGS.get(mood, SONGS[FALLBACK])]
+               + [(q, min_seconds) for q in MOODS.get(mood, []) + [q for q in MOODS[FALLBACK] if mood != FALLBACK]])
+    for query, floor in queries:
         r = client.get(SEARCH, headers={"Authorization": f"Token {api_key}"}, timeout=20, params={
-            "query": query, "filter": f'license:"Creative Commons 0" duration:[{min_seconds} TO 300]',
+            "query": query, "filter": f'license:"Creative Commons 0" duration:[{floor} TO 300]',
             "sort": "rating_desc", "fields": "id,name,username,url,previews", "page_size": 15})
         if r.status_code in (401, 403):
             raise PermissionError("Freesound refused the API key — check it in Settings")
@@ -86,5 +103,30 @@ def find(client: httpx.Client, api_key: str, mood: str, exclude: set[int], dest:
                 continue
             if is_audio(path.read_bytes()):
                 return Track(int(s["id"]), s.get("name") or "untitled", s.get("username") or "unknown",
-                             s.get("url") or "", path)
+                             s.get("url") or "", path, best_start(path, window))
     return None
+
+
+def best_start(path: Path, window: float, skip: float = 0.08) -> float:
+    """Second at which `window` seconds of the track are loudest on average (its chorus or drop),
+    skipping the quiet intro; 0.0 when the track is no longer than the window or analysis fails.
+    Energy per second from an 8 kHz mono decode: no extra dependency, a few ms for a 3-minute track."""
+    try:
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", "8000",
+                              "-f", "s16le", "-"], capture_output=True, timeout=60, check=True).stdout
+    except Exception:  # noqa: BLE001 - start at the top
+        return 0.0
+    pcm = array.array("h")
+    pcm.frombytes(raw[: len(raw) // 2 * 2])
+    secs = len(pcm) // 8000
+    win = int(round(window))
+    if win <= 0 or secs <= win + 2:
+        return 0.0
+    e = [sum(x * x for x in pcm[i * 8000:(i + 1) * 8000]) / 8000 for i in range(secs)]
+    first, run = int(secs * skip), sum(e[int(secs * skip):int(secs * skip) + win])
+    best, at = run, first
+    for i in range(first + 1, secs - win + 1):
+        run += e[i + win - 1] - e[i - 1]
+        if run > best:
+            best, at = run, i
+    return float(at)
